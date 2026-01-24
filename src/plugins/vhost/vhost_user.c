@@ -1088,6 +1088,11 @@ vhost_user_socket_read (clib_file_t * uf)
 	}
 
       vui->vrings[msg.state.index].enabled = msg.state.num;
+      /* Mark vring as started when enabled so that tx_thread_placement proceeds.
+       * Without this, tx_thread_placement returns early because 'started' was
+       * only set on first kick, but the VMM enables vrings before guest kicks. */
+      if (msg.state.num)
+	vui->vrings[msg.state.index].started = 1;
       vhost_user_thread_placement (vui, msg.state.index);
       vhost_user_update_iface_state (vui);
       break;
