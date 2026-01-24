@@ -272,6 +272,9 @@ vhost_user_kickfd_read_ready (clib_file_t * uf)
       if (is_txq)
 	vnet_hw_if_set_rx_queue_file_index (vnm, vq->queue_index,
 					    vq->kickfd_idx);
+      /* Now that we've received the first kick, enable notification
+       * suppression if in polling mode */
+      vhost_user_set_operation_mode (vui, vq);
     }
 
   if (is_txq && (vq->mode != VNET_HW_IF_RX_MODE_POLLING) &&
@@ -385,7 +388,13 @@ vhost_user_set_operation_mode (vhost_user_intf_t *vui,
     {
       if (txvq->used_event)
 	{
-	  if (txvq->mode == VNET_HW_IF_RX_MODE_POLLING)
+	  /*
+	   * Per virtio-v1.2 spec section 2.7.10.1, driver MUST send first
+	   * notification when used ring flags are 0. Delay setting
+	   * VRING_EVENT_F_DISABLE until vring has started (first kick
+	   * received) to ensure guest sends its mandatory first notification.
+	   */
+	  if (txvq->mode == VNET_HW_IF_RX_MODE_POLLING && txvq->started)
 	    txvq->used_event->flags = VRING_EVENT_F_DISABLE;
 	  else
 	    txvq->used_event->flags = 0;
@@ -395,7 +404,13 @@ vhost_user_set_operation_mode (vhost_user_intf_t *vui,
     {
       if (txvq->used)
 	{
-	  if (txvq->mode == VNET_HW_IF_RX_MODE_POLLING)
+	  /*
+	   * Per virtio-v1.2 spec section 2.7.10.1, driver MUST send first
+	   * notification when used ring flags are 0. Delay setting
+	   * VRING_USED_F_NO_NOTIFY until vring has started (first kick
+	   * received) to ensure guest sends its mandatory first notification.
+	   */
+	  if (txvq->mode == VNET_HW_IF_RX_MODE_POLLING && txvq->started)
 	    txvq->used->flags = VRING_USED_F_NO_NOTIFY;
 	  else
 	    txvq->used->flags = 0;
