@@ -656,14 +656,48 @@ vhost_user_socket_read (clib_file_t * uf)
 
       if ((msg.state.num > 32768) ||	/* maximum ring size is 32768 */
 	  (msg.state.num == 0) ||	/* it cannot be zero */
-	  ((msg.state.num - 1) & msg.state.num) ||	/* must be power of 2 */
-	  (msg.state.index >= vui->num_qid))
+	  ((msg.state.num - 1) & msg.state.num))	/* must be power of 2 */
 	{
 	  vu_log_debug (vui, "invalid VHOST_USER_SET_VRING_NUM: msg.state.num"
-			" %d, msg.state.index %d, curruent max q %d",
-			msg.state.num, msg.state.index, vui->num_qid);
+			" %d, msg.state.index %d",
+			msg.state.num, msg.state.index);
 	  goto close_socket;
 	}
+
+      /* Grow queue array if needed - this must happen here because
+       * SET_VRING_NUM comes before SET_VRING_CALL in the protocol */
+      q = msg.state.index;
+      if (q >= vui->num_qid)
+	{
+	  if (q >= vec_len (vui->vrings))
+	    {
+	      u32 i, new_max_q, old_max_q = vec_len (vui->vrings);
+
+	      /* Double the array size if less than 64 entries, slow down
+	       * thereafter */
+	      if (old_max_q < (VHOST_VRING_INIT_MQ_PAIR_SZ << 3))
+		new_max_q = old_max_q << 1;
+	      else
+		new_max_q = old_max_q + (VHOST_VRING_INIT_MQ_PAIR_SZ << 2);
+	      if (new_max_q > (VHOST_VRING_MAX_MQ_PAIR_SZ << 1))
+		new_max_q = (VHOST_VRING_MAX_MQ_PAIR_SZ << 1);
+
+	      /* Ensure new_max_q is large enough */
+	      if (new_max_q <= q)
+		new_max_q = ((q + 2) & ~1); /* Round up to next even number */
+
+	      vlib_worker_thread_barrier_sync (vm);
+	      vec_validate_aligned (vui->vrings, new_max_q - 1,
+				    CLIB_CACHE_LINE_BYTES);
+	      vlib_worker_thread_barrier_release (vm);
+
+	      for (i = old_max_q; i < vec_len (vui->vrings); i++)
+		vhost_user_vring_init (vui, i);
+	    }
+	  /* Grow num_qid by pair (RX + TX) */
+	  vui->num_qid = (q & 1) ? (q + 1) : (q + 2);
+	}
+
       vui->vrings[msg.state.index].qsz_mask = msg.state.num - 1;
       break;
 
