@@ -560,6 +560,14 @@ format_ipsec_tun_protect (u8 * s, va_list * args)
   s = format (s, "\n  %U", format_ipsec_sa, itp->itp_out_sa,
 	      IPSEC_FORMAT_BRIEF);
 
+  if (itp->itp_n_sa_out > 0)
+    {
+      s = format (s, "\n output-sa-per-worker (%u):", itp->itp_n_sa_out);
+      for (u32 ii = 0; ii < itp->itp_n_sa_out; ii++)
+	s = format (s, "\n  [%u] %U", ii, format_ipsec_sa,
+		    itp->itp_out_sas[ii], IPSEC_FORMAT_BRIEF);
+    }
+
   s = format (s, "\n input-sa:");
   FOR_EACH_IPSEC_PROTECT_INPUT_SAI(itp, sai,
   ({

@@ -103,11 +103,16 @@ typedef struct ipsec_ep_t_
 } ipsec_ep_t;
 
 #define ITP_MAX_N_SA_IN 4
+#define ITP_MAX_N_SA_OUT 64
 
 typedef struct ipsec_tun_protect_t_
 {
   CLIB_CACHE_LINE_ALIGN_MARK (cacheline0);
   index_t itp_out_sa;
+
+  /* per-worker outbound SAs (RFC 9611 analog) */
+  u32 itp_n_sa_out;
+  index_t itp_out_sas[ITP_MAX_N_SA_OUT];
 
   /* not using a vector since we want the memory inline
    * with this struct */
@@ -148,6 +153,11 @@ extern int ipsec_tun_protect_update (u32 sw_if_index,
 				     const ip_address_t * nh,
 				     u32 sa_out, u32 * sa_ins);
 
+extern int ipsec_tun_protect_update_per_worker (u32 sw_if_index,
+						const ip_address_t * nh,
+						u32 sa_out, u32 * sa_ins,
+						u32 * sa_outs_per_worker);
+
 extern int ipsec_tun_protect_del (u32 sw_if_index, const ip_address_t * nh);
 
 typedef walk_rc_t (*ipsec_tun_protect_walk_cb_t) (index_t itpi, void *arg);
@@ -178,11 +188,22 @@ ipsec_tun_protect_get (u32 index)
 }
 
 extern index_t *ipsec_tun_protect_sa_by_adj_index;
-always_inline index_t
-ipsec_tun_protect_get_sa_out (adj_index_t ai)
-{
-  ASSERT (vec_len (ipsec_tun_protect_sa_by_adj_index) > ai);
+extern index_t **ipsec_tun_protect_sa_by_adj_worker;
 
+always_inline index_t
+ipsec_tun_protect_get_sa_out (adj_index_t ai,
+			      clib_thread_index_t thread_index)
+{
+  if (PREDICT_TRUE (vec_len (ipsec_tun_protect_sa_by_adj_worker) > thread_index
+		    && vec_len (ipsec_tun_protect_sa_by_adj_worker[thread_index])
+			 > ai))
+    {
+      index_t sa = ipsec_tun_protect_sa_by_adj_worker[thread_index][ai];
+      if (PREDICT_TRUE (sa != INDEX_INVALID))
+	return sa;
+    }
+
+  ASSERT (vec_len (ipsec_tun_protect_sa_by_adj_index) > ai);
   return (ipsec_tun_protect_sa_by_adj_index[ai]);
 }
 

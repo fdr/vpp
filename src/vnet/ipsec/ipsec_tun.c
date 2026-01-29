@@ -54,6 +54,11 @@ static adj_delegate_type_t ipsec_tun_adj_delegate_type;
  */
 index_t *ipsec_tun_protect_sa_by_adj_index;
 
+/**
+ * Per-worker adj index to TX SA mapping (RFC 9611 per-CPU SA analog)
+ */
+index_t **ipsec_tun_protect_sa_by_adj_worker;
+
 const ip_address_t IP_ADDR_ALL_0 = IP_ADDRESS_V4_ALL_0S;
 
 /**
@@ -189,17 +194,45 @@ ipsec_tun_setup_tx_nodes (u32 sw_if_index, const ipsec_tun_protect_t *itp)
 static void
 ipsec_tun_protect_add_adj (adj_index_t ai, const ipsec_tun_protect_t * itp)
 {
+  u32 n_threads = vlib_get_n_threads ();
+
   vec_validate_init_empty (ipsec_tun_protect_sa_by_adj_index, ai,
 			   INDEX_INVALID);
 
   if (NULL == itp)
     {
       ipsec_tun_protect_sa_by_adj_index[ai] = INDEX_INVALID;
+
+      for (u32 t = 0; t < n_threads; t++)
+	{
+	  if (vec_len (ipsec_tun_protect_sa_by_adj_worker) > t &&
+	      vec_len (ipsec_tun_protect_sa_by_adj_worker[t]) > ai)
+	    ipsec_tun_protect_sa_by_adj_worker[t][ai] = INDEX_INVALID;
+	}
+
       adj_nbr_midchain_reset_next_node (ai);
     }
   else
     {
       ipsec_tun_protect_sa_by_adj_index[ai] = itp->itp_out_sa;
+
+      if (itp->itp_n_sa_out > 0)
+	{
+	  for (u32 t = 0; t < n_threads; t++)
+	    {
+	      vec_validate_init_empty (ipsec_tun_protect_sa_by_adj_worker, t,
+				       NULL);
+	      vec_validate_init_empty (
+		ipsec_tun_protect_sa_by_adj_worker[t], ai, INDEX_INVALID);
+
+	      if (t < itp->itp_n_sa_out)
+		ipsec_tun_protect_sa_by_adj_worker[t][ai] =
+		  itp->itp_out_sas[t];
+	      else
+		ipsec_tun_protect_sa_by_adj_worker[t][ai] = itp->itp_out_sa;
+	    }
+	}
+
       adj_nbr_midchain_update_next_node (
 	ai, ipsec_tun_protect_get_adj_next (adj_get_link_type (ai), itp));
     }
@@ -485,7 +518,8 @@ ipsec_tun_protect_set_crypto_addr (ipsec_tun_protect_t * itp)
 
 static void
 ipsec_tun_protect_config (ipsec_main_t * im,
-			  ipsec_tun_protect_t * itp, u32 sa_out, u32 * sas_in)
+			  ipsec_tun_protect_t * itp, u32 sa_out, u32 * sas_in,
+			  u32 * sas_out_per_worker)
 {
   index_t sai;
   u32 ii;
@@ -495,7 +529,14 @@ ipsec_tun_protect_config (ipsec_main_t * im,
     itp->itp_in_sas[ii] = sas_in[ii];
   itp->itp_out_sa = sa_out;
 
+  itp->itp_n_sa_out = vec_len (sas_out_per_worker);
+  for (ii = 0; ii < itp->itp_n_sa_out; ii++)
+    itp->itp_out_sas[ii] = sas_out_per_worker[ii];
+
   ipsec_sa_lock (itp->itp_out_sa);
+
+  for (ii = 0; ii < itp->itp_n_sa_out; ii++)
+    ipsec_sa_lock (itp->itp_out_sas[ii]);
 
   if (itp->itp_flags & IPSEC_PROTECT_ITF)
     {
@@ -524,6 +565,7 @@ ipsec_tun_protect_unconfig (ipsec_main_t * im, ipsec_tun_protect_t * itp)
 {
   ipsec_sa_t *sa;
   index_t sai;
+  u32 ii;
 
   FOR_EACH_IPSEC_PROTECT_INPUT_SA(itp, sa,
   ({
@@ -539,6 +581,10 @@ ipsec_tun_protect_unconfig (ipsec_main_t * im, ipsec_tun_protect_t * itp)
   ipsec_sa_update_runtime (sa);
 
   ipsec_sa_unlock(itp->itp_out_sa);
+
+  for (ii = 0; ii < itp->itp_n_sa_out; ii++)
+    ipsec_sa_unlock (itp->itp_out_sas[ii]);
+  itp->itp_n_sa_out = 0;
 
   FOR_EACH_IPSEC_PROTECT_INPUT_SAI(itp, sai,
   ({
@@ -563,9 +609,10 @@ ipsec_tun_protect_update_from_teib (ipsec_tun_protect_t * itp,
     ip46_address_reset (&itp->itp_tun.dst);
 }
 
-int
-ipsec_tun_protect_update (u32 sw_if_index,
-			  const ip_address_t * nh, u32 sa_out, u32 * sas_in)
+static int
+ipsec_tun_protect_update_internal (u32 sw_if_index,
+				   const ip_address_t * nh, u32 sa_out,
+				   u32 * sas_in, u32 * sas_out_per_worker)
 {
   ipsec_tun_protect_t *itp;
   u32 itpi, ii, *saip;
@@ -580,6 +627,12 @@ ipsec_tun_protect_update (u32 sw_if_index,
 	    format_ip_address, nh);
 
   if (vec_len (sas_in) > ITP_MAX_N_SA_IN)
+    {
+      rv = VNET_API_ERROR_LIMIT_EXCEEDED;
+      goto out;
+    }
+
+  if (vec_len (sas_out_per_worker) > ITP_MAX_N_SA_OUT)
     {
       rv = VNET_API_ERROR_LIMIT_EXCEEDED;
       goto out;
@@ -606,6 +659,17 @@ ipsec_tun_protect_update (u32 sw_if_index,
       rv = VNET_API_ERROR_INVALID_VALUE;
       goto out;
     }
+
+  vec_foreach_index (ii, sas_out_per_worker)
+  {
+    sas_out_per_worker[ii] =
+      ipsec_sa_find_and_lock (sas_out_per_worker[ii]);
+    if (~0 == sas_out_per_worker[ii])
+      {
+	rv = VNET_API_ERROR_INVALID_VALUE;
+	goto out;
+      }
+  }
 
   if (INDEX_INVALID == itpi)
     {
@@ -695,7 +759,7 @@ ipsec_tun_protect_update (u32 sw_if_index,
        *    matches to tunnel X we veriy that the inner IP matches the value
        *    of the tunnel we are protecting, else it's dropped.
        */
-      ipsec_tun_protect_config (im, itp, sa_out, sas_in);
+      ipsec_tun_protect_config (im, itp, sa_out, sas_in, sas_out_per_worker);
     }
   else
     {
@@ -703,15 +767,34 @@ ipsec_tun_protect_update (u32 sw_if_index,
       itp = pool_elt_at_index (ipsec_tun_protect_pool, itpi);
 
       ipsec_tun_protect_unconfig (im, itp);
-      ipsec_tun_protect_config (im, itp, sa_out, sas_in);
+      ipsec_tun_protect_config (im, itp, sa_out, sas_in, sas_out_per_worker);
     }
 
   ipsec_sa_unlock (sa_out);
   vec_foreach (saip, sas_in) ipsec_sa_unlock (*saip);
   vec_free (sas_in);
+  vec_foreach (saip, sas_out_per_worker) ipsec_sa_unlock (*saip);
+  vec_free (sas_out_per_worker);
 
 out:
   return (rv);
+}
+
+int
+ipsec_tun_protect_update (u32 sw_if_index,
+			  const ip_address_t * nh, u32 sa_out, u32 * sas_in)
+{
+  return ipsec_tun_protect_update_internal (sw_if_index, nh, sa_out, sas_in,
+					    NULL);
+}
+
+int
+ipsec_tun_protect_update_per_worker (u32 sw_if_index,
+				     const ip_address_t * nh, u32 sa_out,
+				     u32 * sas_in, u32 * sa_outs_per_worker)
+{
+  return ipsec_tun_protect_update_internal (sw_if_index, nh, sa_out, sas_in,
+					    sa_outs_per_worker);
 }
 
 static int
