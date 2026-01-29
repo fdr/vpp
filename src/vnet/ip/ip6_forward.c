@@ -1203,6 +1203,8 @@ ip6_urpf_loose_check (ip6_main_t * im, vlib_buffer_t * b, ip6_header_t * i)
   lbi = ip6_fib_table_fwding_lookup (fib_index, &i->src_address);
   lb0 = load_balance_get (lbi);
 
+  if (PREDICT_FALSE (lb0->lb_urpf == INDEX_INVALID))
+    return 0;
   return (fib_urpf_check_size (lb0->lb_urpf));
 }
 

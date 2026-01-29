@@ -123,8 +123,9 @@ ip6_fib_table_fwding_lookup (u32 fib_index,
 	    return value.value;
     }
 
-    /* default route is always present */
-    ASSERT(0);
+    /* default route is always present in regular FIBs, but tunnel
+     * protection FIBs (e.g. IPsec) may not have one. Return the
+     * special LBI 0 (drop) when no match is found. */
     return 0;
 }
 
