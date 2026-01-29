@@ -225,11 +225,14 @@ ipsec_tun_protect_add_adj (adj_index_t ai, const ipsec_tun_protect_t * itp)
 	      vec_validate_init_empty (
 		ipsec_tun_protect_sa_by_adj_worker[t], ai, INDEX_INVALID);
 
-	      if (t < itp->itp_n_sa_out)
-		ipsec_tun_protect_sa_by_adj_worker[t][ai] =
-		  itp->itp_out_sas[t];
-	      else
+	      /* Thread 0 is the main thread (not a packet worker).
+	       * Workers start at thread_index 1, so map worker t to
+	       * itp_out_sas[t-1] to avoid wasting slot 0 on main. */
+	      if (t == 0 || (t - 1) >= itp->itp_n_sa_out)
 		ipsec_tun_protect_sa_by_adj_worker[t][ai] = itp->itp_out_sa;
+	      else
+		ipsec_tun_protect_sa_by_adj_worker[t][ai] =
+		  itp->itp_out_sas[t - 1];
 	    }
 	}
 
