@@ -1291,6 +1291,23 @@ ip6_local_inline (vlib_main_t *vm, vlib_node_runtime_t *node,
   b = bufs;
   next = nexts;
 
+  /* When packets arrive via receive DPO (ip6-receive), sw_if_index[VLIB_TX]
+   * may still hold the tunnel output interface's sw_if_index from
+   * ip6-midchain/ip6-rewrite. The uRPF check in ip6_local_inline interprets
+   * sw_if_index[VLIB_TX] as a fib_index, which is wrong in this case.
+   * Clear it so the uRPF check uses the RX interface's FIB instead. */
+  if (is_receive_dpo)
+    {
+      vlib_buffer_t **bp = bufs;
+      u32 nleft = n_left_from;
+      while (nleft > 0)
+	{
+	  vnet_buffer (bp[0])->sw_if_index[VLIB_TX] = (u32) ~0;
+	  bp++;
+	  nleft--;
+	}
+    }
+
   while (n_left_from > 2)
     {
       /* Prefetch next iteration. */
@@ -1432,13 +1449,18 @@ ip6_local_inline (vlib_main_t *vm, vlib_node_runtime_t *node,
 
 	  /* Drop packets from unroutable hosts. */
 	  /* If this is a neighbor solicitation (ICMP), skip source RPF check */
+	  /* If this is a receive-DPO packet (tunnel self-loop), skip uRPF —
+	   * these are internally-generated tunnel outer packets whose inner
+	   * payload was already validated before encapsulation. */
 	  u8 unroutable[2];
 	  unroutable[0] = error[0] == IP6_ERROR_UNKNOWN_PROTOCOL
 	    && type[0] != IP_BUILTIN_PROTOCOL_ICMP
-	    && !ip6_address_is_link_local_unicast (&ip[0]->src_address);
+	    && !ip6_address_is_link_local_unicast (&ip[0]->src_address)
+	    && !is_receive_dpo;
 	  unroutable[1] = error[1] == IP6_ERROR_UNKNOWN_PROTOCOL
 	    && type[1] != IP_BUILTIN_PROTOCOL_ICMP
-	    && !ip6_address_is_link_local_unicast (&ip[1]->src_address);
+	    && !ip6_address_is_link_local_unicast (&ip[1]->src_address)
+	    && !is_receive_dpo;
 	  if (PREDICT_FALSE (unroutable[0]))
 	    {
 	      error[0] =
@@ -1594,9 +1616,11 @@ ip6_local_inline (vlib_main_t *vm, vlib_node_runtime_t *node,
 
 	  /* Drop packets from unroutable hosts. */
 	  /* If this is a neighbor solicitation (ICMP), skip source RPF check */
+	  /* If this is a receive-DPO packet (tunnel self-loop), skip uRPF */
 	  u8 unroutable = error == IP6_ERROR_UNKNOWN_PROTOCOL
 	    && type != IP_BUILTIN_PROTOCOL_ICMP
-	    && !ip6_address_is_link_local_unicast (&ip->src_address);
+	    && !ip6_address_is_link_local_unicast (&ip->src_address)
+	    && !is_receive_dpo;
 	  if (PREDICT_FALSE (unroutable))
 	    {
 	      error =
