@@ -156,6 +156,16 @@ ipip_input (vlib_main_t * vm, vlib_node_runtime_t * node,
 	  len = vlib_buffer_length_in_chain (vm, b0);
 	  vnet_buffer (b0)->sw_if_index[VLIB_RX] = tunnel_sw_if_index;
 
+	  /* Clear stale offload flags from the encap path. After
+	   * decapsulation the l3/l4 header offsets refer to the outer
+	   * (now-stripped) headers, so any checksum offload computed
+	   * downstream would use wrong pseudo-header data. */
+	  if (PREDICT_FALSE (b0->flags & VNET_BUFFER_F_OFFLOAD))
+	    {
+	      vnet_buffer_offload_flags_clear (b0,
+					       vnet_buffer (b0)->oflags);
+	    }
+
 	  if (inner_protocol0 == IP_PROTOCOL_IPV6)
 	    {
 	      next0 = IPIP_INPUT_NEXT_IP6_INPUT;
