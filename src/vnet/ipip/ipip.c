@@ -135,6 +135,57 @@ ipip_build_rewrite (vnet_main_t * vnm, u32 sw_if_index,
   return (rewrite);
 }
 
+/* Complete any pending inner-packet checksum offloads before tunnel
+ * encapsulation clears the offload flags.  After encap the l3/l4 header
+ * offsets stored in the buffer metadata no longer point at the (now inner)
+ * headers, so downstream nodes cannot complete the checksums.  We compute
+ * them here while we still have direct pointers to the inner headers.  */
+static_always_inline void
+ipip_complete_inner_ip4_checksums (vlib_main_t *vm, vlib_buffer_t *b,
+				   ip4_header_t *inner_ip4,
+				   vnet_buffer_oflags_t oflags)
+{
+  if (oflags & VNET_BUFFER_OFFLOAD_F_IP_CKSUM)
+    inner_ip4->checksum = ip4_header_checksum (inner_ip4);
+
+  if (oflags & VNET_BUFFER_OFFLOAD_F_TCP_CKSUM)
+    {
+      tcp_header_t *th = (tcp_header_t *) ip4_next_header (inner_ip4);
+      th->checksum = 0;
+      th->checksum = ip4_tcp_udp_compute_checksum (vm, b, inner_ip4);
+    }
+  else if (oflags & VNET_BUFFER_OFFLOAD_F_UDP_CKSUM)
+    {
+      udp_header_t *uh = (udp_header_t *) ip4_next_header (inner_ip4);
+      uh->checksum = 0;
+      uh->checksum = ip4_tcp_udp_compute_checksum (vm, b, inner_ip4);
+    }
+}
+
+static_always_inline void
+ipip_complete_inner_ip6_checksums (vlib_main_t *vm, vlib_buffer_t *b,
+				   ip6_header_t *inner_ip6,
+				   vnet_buffer_oflags_t oflags)
+{
+  int bogus;
+  void *l4_hdr = ip6_next_header (inner_ip6);
+
+  if (oflags & VNET_BUFFER_OFFLOAD_F_TCP_CKSUM)
+    {
+      tcp_header_t *th = (tcp_header_t *) l4_hdr;
+      th->checksum = 0;
+      th->checksum =
+	ip6_tcp_udp_icmp_compute_checksum (vm, b, inner_ip6, &bogus);
+    }
+  else if (oflags & VNET_BUFFER_OFFLOAD_F_UDP_CKSUM)
+    {
+      udp_header_t *uh = (udp_header_t *) l4_hdr;
+      uh->checksum = 0;
+      uh->checksum =
+	ip6_tcp_udp_icmp_compute_checksum (vm, b, inner_ip6, &bogus);
+    }
+}
+
 static void
 ipip64_fixup (vlib_main_t * vm, const ip_adjacency_t * adj, vlib_buffer_t * b,
 	      const void *data)
@@ -150,11 +201,10 @@ ipip64_fixup (vlib_main_t * vm, const ip_adjacency_t * adj, vlib_buffer_t * b,
 
   if (PREDICT_FALSE (b->flags & VNET_BUFFER_F_OFFLOAD))
     {
-      /* Clear stale inner checksum offload flags — after encapsulation the
-       * l3/l4 header offsets point at the (now inner) headers at wrong
-       * positions, so inner offload must be cleared before setting tunnel
-       * flags. */
-      vnet_buffer_offload_flags_clear (b, vnet_buffer (b)->oflags);
+      vnet_buffer_oflags_t oflags = vnet_buffer (b)->oflags;
+      ipip_complete_inner_ip6_checksums (vm, b, (ip6_header_t *) (ip4 + 1),
+					 oflags);
+      vnet_buffer_offload_flags_clear (b, oflags);
       vnet_buffer2 (b)->outer_l3_hdr_offset = (u8 *) ip4 - b->data;
       vnet_buffer_offload_flags_set (b, VNET_BUFFER_OFFLOAD_F_OUTER_IP_CKSUM |
 					  VNET_BUFFER_OFFLOAD_F_TNL_IPIP);
@@ -178,7 +228,9 @@ ipip44_fixup (vlib_main_t * vm, const ip_adjacency_t * adj, vlib_buffer_t * b,
 
   if (PREDICT_FALSE (b->flags & VNET_BUFFER_F_OFFLOAD))
     {
-      vnet_buffer_offload_flags_clear (b, vnet_buffer (b)->oflags);
+      vnet_buffer_oflags_t oflags = vnet_buffer (b)->oflags;
+      ipip_complete_inner_ip4_checksums (vm, b, ip4 + 1, oflags);
+      vnet_buffer_offload_flags_clear (b, oflags);
       vnet_buffer2 (b)->outer_l3_hdr_offset = (u8 *) ip4 - b->data;
       vnet_buffer_offload_flags_set (b, VNET_BUFFER_OFFLOAD_F_OUTER_IP_CKSUM |
 					  VNET_BUFFER_OFFLOAD_F_TNL_IPIP);
@@ -208,7 +260,10 @@ ipip46_fixup (vlib_main_t * vm, const ip_adjacency_t * adj, vlib_buffer_t * b,
 
   if (PREDICT_FALSE (b->flags & VNET_BUFFER_F_OFFLOAD))
     {
-      vnet_buffer_offload_flags_clear (b, vnet_buffer (b)->oflags);
+      vnet_buffer_oflags_t oflags = vnet_buffer (b)->oflags;
+      ipip_complete_inner_ip4_checksums (vm, b, (ip4_header_t *) (ip6 + 1),
+					 oflags);
+      vnet_buffer_offload_flags_clear (b, oflags);
       vnet_buffer2 (b)->outer_l3_hdr_offset = (u8 *) ip6 - b->data;
       vnet_buffer_offload_flags_set (b, VNET_BUFFER_OFFLOAD_F_TNL_IPIP);
     }
@@ -235,7 +290,9 @@ ipip66_fixup (vlib_main_t * vm,
 
   if (PREDICT_FALSE (b->flags & VNET_BUFFER_F_OFFLOAD))
     {
-      vnet_buffer_offload_flags_clear (b, vnet_buffer (b)->oflags);
+      vnet_buffer_oflags_t oflags = vnet_buffer (b)->oflags;
+      ipip_complete_inner_ip6_checksums (vm, b, ip6 + 1, oflags);
+      vnet_buffer_offload_flags_clear (b, oflags);
       vnet_buffer2 (b)->outer_l3_hdr_offset = (u8 *) ip6 - b->data;
       vnet_buffer_offload_flags_set (b, VNET_BUFFER_OFFLOAD_F_TNL_IPIP);
     }

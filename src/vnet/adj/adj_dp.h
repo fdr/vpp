@@ -20,6 +20,7 @@
 #include <vnet/tunnel/tunnel_dp.h>
 #include <vnet/ip/ip4_inlines.h>
 #include <vnet/ip/ip6_inlines.h>
+#include <vnet/ip/ip4.h>
 #include <vnet/mpls/mpls_lookup.h>
 
 static_always_inline void
@@ -39,7 +40,23 @@ adj_midchain_ipip44_fixup (vlib_main_t * vm,
     {
       if (PREDICT_FALSE (b->flags & VNET_BUFFER_F_OFFLOAD))
        {
-         vnet_buffer_offload_flags_clear (b, vnet_buffer (b)->oflags);
+         vnet_buffer_oflags_t oflags = vnet_buffer (b)->oflags;
+         ip4_header_t *inner_ip4 = ip4 + 1;
+         if (oflags & VNET_BUFFER_OFFLOAD_F_IP_CKSUM)
+           inner_ip4->checksum = ip4_header_checksum (inner_ip4);
+         if (oflags & VNET_BUFFER_OFFLOAD_F_TCP_CKSUM)
+           {
+             tcp_header_t *th = (tcp_header_t *) ip4_next_header (inner_ip4);
+             th->checksum = 0;
+             th->checksum = ip4_tcp_udp_compute_checksum (vm, b, inner_ip4);
+           }
+         else if (oflags & VNET_BUFFER_OFFLOAD_F_UDP_CKSUM)
+           {
+             udp_header_t *uh = (udp_header_t *) ip4_next_header (inner_ip4);
+             uh->checksum = 0;
+             uh->checksum = ip4_tcp_udp_compute_checksum (vm, b, inner_ip4);
+           }
+         vnet_buffer_offload_flags_clear (b, oflags);
          vnet_buffer2 (b)->outer_l3_hdr_offset = (u8 *) ip4 - b->data;
          vnet_buffer_offload_flags_set (b, VNET_BUFFER_OFFLOAD_F_TNL_IPIP |
                                      VNET_BUFFER_OFFLOAD_F_OUTER_IP_CKSUM);
@@ -60,7 +77,23 @@ adj_midchain_ipip44_fixup (vlib_main_t * vm,
       tunnel_encap_fixup_4o4 (flags, ip4 + 1, ip4);
       if (PREDICT_FALSE (b->flags & VNET_BUFFER_F_OFFLOAD))
        {
-         vnet_buffer_offload_flags_clear (b, vnet_buffer (b)->oflags);
+         vnet_buffer_oflags_t oflags = vnet_buffer (b)->oflags;
+         ip4_header_t *inner_ip4 = ip4 + 1;
+         if (oflags & VNET_BUFFER_OFFLOAD_F_IP_CKSUM)
+           inner_ip4->checksum = ip4_header_checksum (inner_ip4);
+         if (oflags & VNET_BUFFER_OFFLOAD_F_TCP_CKSUM)
+           {
+             tcp_header_t *th = (tcp_header_t *) ip4_next_header (inner_ip4);
+             th->checksum = 0;
+             th->checksum = ip4_tcp_udp_compute_checksum (vm, b, inner_ip4);
+           }
+         else if (oflags & VNET_BUFFER_OFFLOAD_F_UDP_CKSUM)
+           {
+             udp_header_t *uh = (udp_header_t *) ip4_next_header (inner_ip4);
+             uh->checksum = 0;
+             uh->checksum = ip4_tcp_udp_compute_checksum (vm, b, inner_ip4);
+           }
+         vnet_buffer_offload_flags_clear (b, oflags);
          vnet_buffer2 (b)->outer_l3_hdr_offset = (u8 *) ip4 - b->data;
          vnet_buffer_offload_flags_set (b, VNET_BUFFER_OFFLOAD_F_TNL_IPIP |
                                      VNET_BUFFER_OFFLOAD_F_OUTER_IP_CKSUM);
