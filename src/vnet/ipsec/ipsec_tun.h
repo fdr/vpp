@@ -102,7 +102,7 @@ typedef struct ipsec_ep_t_
   ip46_address_t dst;
 } ipsec_ep_t;
 
-#define ITP_MAX_N_SA_IN 4
+#define ITP_MAX_N_SA_IN 16
 #define ITP_MAX_N_SA_OUT 64
 
 typedef struct ipsec_tun_protect_t_
