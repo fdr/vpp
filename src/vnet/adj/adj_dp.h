@@ -39,6 +39,7 @@ adj_midchain_ipip44_fixup (vlib_main_t * vm,
     {
       if (PREDICT_FALSE (b->flags & VNET_BUFFER_F_OFFLOAD))
        {
+         vnet_buffer_offload_flags_clear (b, vnet_buffer (b)->oflags);
          vnet_buffer2 (b)->outer_l3_hdr_offset = (u8 *) ip4 - b->data;
          vnet_buffer_offload_flags_set (b, VNET_BUFFER_OFFLOAD_F_TNL_IPIP |
                                      VNET_BUFFER_OFFLOAD_F_OUTER_IP_CKSUM);
@@ -59,6 +60,7 @@ adj_midchain_ipip44_fixup (vlib_main_t * vm,
       tunnel_encap_fixup_4o4 (flags, ip4 + 1, ip4);
       if (PREDICT_FALSE (b->flags & VNET_BUFFER_F_OFFLOAD))
        {
+         vnet_buffer_offload_flags_clear (b, vnet_buffer (b)->oflags);
          vnet_buffer2 (b)->outer_l3_hdr_offset = (u8 *) ip4 - b->data;
          vnet_buffer_offload_flags_set (b, VNET_BUFFER_OFFLOAD_F_TNL_IPIP |
                                      VNET_BUFFER_OFFLOAD_F_OUTER_IP_CKSUM);
