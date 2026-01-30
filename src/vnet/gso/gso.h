@@ -143,7 +143,11 @@ gso_fixup_segmented_buf (vlib_main_t *vm, vlib_buffer_t *b0, u32 next_tcp_seq,
   tcp->seq_number = clib_host_to_net_u32 (next_tcp_seq);
   c->odd = 0;
 
-  if (oflags & VNET_BUFFER_OFFLOAD_F_IP_CKSUM)
+  /* Determine inner IP version from actual header data rather than oflags.
+   * When ipip tunnel encap runs before GSO segmentation, it clears the inner
+   * IP_CKSUM offload flag, so we cannot rely on oflags alone.  */
+  u8 inner_ip_version = (*(u8 *) (b0->data + l3_hdr_offset)) >> 4;
+  if (inner_ip_version == 4)
     {
       ip4->length =
 	clib_host_to_net_u16 (b0->current_length - hdr_sz +
