@@ -140,6 +140,10 @@ set_crypto_handler_command_fn (vlib_main_t * vm,
       goto done;
     }
 
+  /* default to both simple and chained when no qualifier specified */
+  if (!ha.set_simple && !ha.set_chained && !ha.set_async)
+    ha.set_simple = ha.set_chained = 1;
+
   ha.engine = vec_elt_at_index (args, vec_len (args) - 1)[0];
   vec_del1 (args, vec_len (args) - 1);
 
@@ -181,7 +185,7 @@ done:
 VLIB_CLI_COMMAND (set_crypto_handler_command, static) = {
   .path = "set crypto handler",
   .short_help = "set crypto handler cipher [cipher2 cipher3 ...] engine"
-		" [simple|chained|async]",
+		" [simple|chained|both|async]",
   .function = set_crypto_handler_command_fn,
 };
 
