@@ -733,7 +733,7 @@ VNET_DEVICE_CLASS_TX_FN (vhost_user_device_class) (vlib_main_t * vm,
     clib_spinlock_lock (&rxvq->vring_lock);
 
   u32 gro_to[GRO_TO_VECTOR_SIZE (VLIB_FRAME_SIZE)];
-  if (vui->packet_coalesce)
+  if (vui->packet_coalesce && rxvq->flow_table)
     {
       n_left = vnet_gro_inline (vm, rxvq->flow_table, buffers, n_left,
 				gro_to);
