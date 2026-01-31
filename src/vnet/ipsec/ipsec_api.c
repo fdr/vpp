@@ -119,6 +119,40 @@ static void vl_api_ipsec_tunnel_protect_update_t_handler
   REPLY_MACRO (VL_API_IPSEC_TUNNEL_PROTECT_UPDATE_REPLY);
 }
 
+static void vl_api_ipsec_tunnel_protect_v2_update_t_handler
+  (vl_api_ipsec_tunnel_protect_v2_update_t * mp)
+{
+  vlib_main_t *vm __attribute__ ((unused)) = vlib_get_main ();
+  vl_api_ipsec_tunnel_protect_v2_update_reply_t *rmp;
+  u32 sw_if_index, ii, *sa_ins = NULL, *sa_outs_pw = NULL;
+  ip_address_t nh;
+  int rv;
+
+  sw_if_index = ntohl (mp->tunnel.sw_if_index);
+
+  VALIDATE_SW_IF_INDEX (&(mp->tunnel));
+
+  for (ii = 0; ii < mp->tunnel.n_sa_in; ii++)
+    vec_add1 (sa_ins, ntohl (mp->tunnel.sa_in[ii]));
+
+  for (ii = 0; ii < mp->tunnel.n_sa_out; ii++)
+    vec_add1 (sa_outs_pw, ntohl (mp->tunnel.sa_out_per_worker[ii]));
+
+  ip_address_decode2 (&mp->tunnel.nh, &nh);
+
+  if (vec_len (sa_outs_pw) > 0)
+    rv = ipsec_tun_protect_update_per_worker (sw_if_index, &nh,
+					      ntohl (mp->tunnel.sa_out),
+					      sa_ins, sa_outs_pw);
+  else
+    rv = ipsec_tun_protect_update (sw_if_index, &nh,
+				   ntohl (mp->tunnel.sa_out), sa_ins);
+
+  BAD_SW_IF_INDEX_LABEL;
+
+  REPLY_MACRO (VL_API_IPSEC_TUNNEL_PROTECT_V2_UPDATE_REPLY);
+}
+
 static void vl_api_ipsec_tunnel_protect_del_t_handler
   (vl_api_ipsec_tunnel_protect_del_t * mp)
 {
@@ -206,6 +240,77 @@ vl_api_ipsec_tunnel_protect_dump_t_handler (vl_api_ipsec_tunnel_protect_dump_t
     {
       ipsec_tun_protect_walk_itf (sw_if_index,
 				  send_ipsec_tunnel_protect_details, &ctx);
+    }
+}
+
+static walk_rc_t
+send_ipsec_tunnel_protect_v2_details (index_t itpi, void *arg)
+{
+  ipsec_dump_walk_ctx_t *ctx = arg;
+  vl_api_ipsec_tunnel_protect_v2_details_t *mp;
+  ipsec_tun_protect_t *itp;
+  u32 ii = 0;
+  ipsec_sa_t *sa;
+
+  itp = ipsec_tun_protect_get (itpi);
+
+  mp = vl_msg_api_alloc (sizeof (*mp) +
+			 (sizeof (u32) * itp->itp_n_sa_out));
+  clib_memset (mp, 0, sizeof (*mp));
+  mp->_vl_msg_id =
+    ntohs (REPLY_MSG_ID_BASE + VL_API_IPSEC_TUNNEL_PROTECT_V2_DETAILS);
+  mp->context = ctx->context;
+
+  mp->tun.sw_if_index = htonl (itp->itp_sw_if_index);
+  ip_address_encode2 (itp->itp_key, &mp->tun.nh);
+
+  sa = ipsec_sa_get (itp->itp_out_sa);
+  mp->tun.sa_out = htonl (sa->id);
+
+  mp->tun.n_sa_in = itp->itp_n_sa_in;
+  FOR_EACH_IPSEC_PROTECT_INPUT_SA (itp, sa,
+  ({
+    mp->tun.sa_in[ii++] = htonl (sa->id);
+  }));
+
+  mp->tun.n_sa_out = itp->itp_n_sa_out;
+  for (ii = 0; ii < itp->itp_n_sa_out; ii++)
+    {
+      sa = ipsec_sa_get (itp->itp_out_sas[ii]);
+      mp->tun.sa_out_per_worker[ii] = htonl (sa->id);
+    }
+
+  vl_api_send_msg (ctx->reg, (u8 *) mp);
+
+  return (WALK_CONTINUE);
+}
+
+static void
+vl_api_ipsec_tunnel_protect_v2_dump_t_handler
+  (vl_api_ipsec_tunnel_protect_v2_dump_t * mp)
+{
+  vl_api_registration_t *reg;
+  u32 sw_if_index;
+
+  reg = vl_api_client_index_to_registration (mp->client_index);
+  if (!reg)
+    return;
+
+  ipsec_dump_walk_ctx_t ctx = {
+    .reg = reg,
+    .context = mp->context,
+  };
+
+  sw_if_index = ntohl (mp->sw_if_index);
+
+  if (~0 == sw_if_index)
+    {
+      ipsec_tun_protect_walk (send_ipsec_tunnel_protect_v2_details, &ctx);
+    }
+  else
+    {
+      ipsec_tun_protect_walk_itf (sw_if_index,
+				  send_ipsec_tunnel_protect_v2_details, &ctx);
     }
 }
 

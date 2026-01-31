@@ -378,6 +378,24 @@ vl_api_ipsec_tunnel_protect_details_t_handler (
 }
 
 static int
+api_ipsec_tunnel_protect_v2_update (vat_main_t *vat)
+{
+  return -1;
+}
+
+static int
+api_ipsec_tunnel_protect_v2_dump (vat_main_t *vat)
+{
+  return -1;
+}
+
+static void
+vl_api_ipsec_tunnel_protect_v2_details_t_handler (
+  vl_api_ipsec_tunnel_protect_v2_details_t *mp)
+{
+}
+
+static int
 api_ipsec_sad_entry_add (vat_main_t *vat)
 {
   return -1;

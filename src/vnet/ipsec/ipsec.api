@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-option version = "5.0.2";
+option version = "5.0.3";
 
 import "vnet/ipsec/ipsec_types.api";
 import "vnet/interface_types.api";
@@ -378,6 +378,54 @@ define ipsec_tunnel_protect_details
 {
   u32 context;
   vl_api_ipsec_tunnel_protect_t tun;
+};
+
+/** \brief Tunnel protect with per-worker outbound SA support (RFC 9611).
+    Extends ipsec_tunnel_protect with per-worker outbound SAs for
+    lock-free ESP encrypt. sa_in uses a fixed-size array (max 16)
+    so that sa_out_per_worker can be the trailing VLA.
+
+    @param sw_if_index - Tunnel interface to protect
+    @param nh - The peer/next-hop on the tunnel
+    @param sa_out - The default outbound SA ID (fallback)
+    @param n_sa_in - Number of inbound SAs (max 16)
+    @param sa_in - Inbound SA IDs (fixed-size, max 16)
+    @param n_sa_out - Number of per-worker outbound SAs
+    @param sa_out_per_worker - Per-worker outbound SA IDs
+*/
+typedef ipsec_tunnel_protect_v2
+{
+  vl_api_interface_index_t sw_if_index;
+  vl_api_address_t nh;
+  u32 sa_out;
+  u8 n_sa_in;
+  u32 sa_in[16];
+  u8 n_sa_out;
+  u32 sa_out_per_worker[n_sa_out];
+};
+
+autoreply define ipsec_tunnel_protect_v2_update
+{
+  u32 client_index;
+  u32 context;
+
+  vl_api_ipsec_tunnel_protect_v2_t tunnel;
+};
+
+/**
+ * @brief Dump all tunnel protections (v2 with per-worker SAs)
+ */
+define ipsec_tunnel_protect_v2_dump
+{
+  u32 client_index;
+  u32 context;
+  vl_api_interface_index_t sw_if_index;
+};
+
+define ipsec_tunnel_protect_v2_details
+{
+  u32 context;
+  vl_api_ipsec_tunnel_protect_v2_t tun;
 };
 
 /** \brief IPsec: Get SPD interfaces
