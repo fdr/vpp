@@ -32,7 +32,7 @@ from vpp_ip_route import (
     VppMplsRoute,
     FibPathProto,
 )
-from vpp_ipsec import VppIpsecSA, VppIpsecTunProtect, VppIpsecInterface
+from vpp_ipsec import VppIpsecSA, VppIpsecTunProtect, VppIpsecTunProtectV2, VppIpsecInterface
 from vpp_l2 import VppBridgeDomain, VppBridgeDomainPort
 from vpp_sub_interface import L2_VTR_OP, VppDot1QSubint
 from vpp_teib import VppTeib
@@ -3898,6 +3898,444 @@ class TestIpsecItf6MPLS(TemplateIpsec, TemplateIpsecItf6, IpsecTun6):
         # cleanup
         p.tun_if.disable_mpls()
         self.unconfig_protect(p)
+        self.unconfig_sa(p)
+        self.unconfig_network(p)
+
+
+class TestIpsec4TunIfEspPerWorkerSA(TemplateIpsec4TunProtect, TemplateIpsec):
+    """IPsec IPv4 Tunnel interface per-worker outbound SA tests"""
+
+    encryption_type = ESP
+    tun4_encrypt_node_name = "esp4-encrypt-tun"
+    tun4_decrypt_node_name = ["esp4-decrypt-tun", "esp4-decrypt-tun-post"]
+
+    vpp_worker_count = 2
+
+    @classmethod
+    def setUpClass(cls):
+        super(TestIpsec4TunIfEspPerWorkerSA, cls).setUpClass()
+
+    @classmethod
+    def tearDownClass(cls):
+        super(TestIpsec4TunIfEspPerWorkerSA, cls).tearDownClass()
+
+    def setUp(self):
+        super(TestIpsec4TunIfEspPerWorkerSA, self).setUp()
+        self.tun_if = self.pg0
+
+    def tearDown(self):
+        super(TestIpsec4TunIfEspPerWorkerSA, self).tearDown()
+
+    def test_tun_44_per_worker_sa(self):
+        """ESP 4o4 per-worker outbound SA selection"""
+        p = self.ipv4_params
+
+        self.config_network(p)
+        config_tun_params(p, self.encryption_type, p.tun_if)
+
+        # Create the default outbound SA
+        p.tun_sa_out = VppIpsecSA(
+            self,
+            p.vpp_tun_sa_id,
+            p.vpp_tun_spi,
+            p.auth_algo_vpp_id,
+            p.auth_key,
+            p.crypt_algo_vpp_id,
+            p.crypt_key,
+            self.vpp_esp_protocol,
+            flags=p.flags,
+        )
+        p.tun_sa_out.add_vpp_config()
+
+        # Create per-worker outbound SAs with distinct SPIs
+        pw_spi_base = p.vpp_tun_spi + 100
+        pw_sa = []
+        for i in range(2):
+            sa = VppIpsecSA(
+                self,
+                p.vpp_tun_sa_id + 10 + i,
+                pw_spi_base + i,
+                p.auth_algo_vpp_id,
+                p.auth_key,
+                p.crypt_algo_vpp_id,
+                p.crypt_key,
+                self.vpp_esp_protocol,
+                flags=p.flags,
+            )
+            sa.add_vpp_config()
+            pw_sa.append(sa)
+
+        # Create inbound SA
+        p.tun_sa_in = VppIpsecSA(
+            self,
+            p.scapy_tun_sa_id,
+            p.scapy_tun_spi,
+            p.auth_algo_vpp_id,
+            p.auth_key,
+            p.crypt_algo_vpp_id,
+            p.crypt_key,
+            self.vpp_esp_protocol,
+            flags=p.flags,
+        )
+        p.tun_sa_in.add_vpp_config()
+
+        # Configure tunnel protection with per-worker SAs via v2 API
+        p.tun_protect = VppIpsecTunProtectV2(
+            self,
+            p.tun_if,
+            p.tun_sa_out,
+            [p.tun_sa_in],
+            sas_out_per_worker=pw_sa,
+        )
+        p.tun_protect.add_vpp_config()
+
+        self.vapi.cli("clear errors")
+        self.vapi.cli("clear ipsec sa")
+
+        N_PKTS = 15
+
+        # Create scapy SAs for each per-worker SPI to decrypt captured packets
+        crypt_key = mk_scapy_crypt_key(p)
+        pw_scapy_sa = []
+        for i in range(2):
+            sa = SecurityAssociation(
+                self.encryption_type,
+                spi=pw_spi_base + i,
+                crypt_algo=p.crypt_algo,
+                crypt_key=crypt_key,
+                auth_algo=p.auth_algo,
+                auth_key=p.auth_key,
+                tunnel_header=IP(
+                    dst=p.tun_dst, src=p.tun_src
+                ),
+                nat_t_header=p.nat_header,
+            )
+            pw_scapy_sa.append(sa)
+
+        # Send plaintext packets on each worker and verify the SPI used
+        for worker in [0, 1]:
+            send_pkts = self.gen_pkts(
+                self.pg1,
+                src=self.pg1.remote_ip4,
+                dst=p.remote_tun_if_host,
+                count=N_PKTS,
+            )
+            recv_pkts = self.send_and_expect(
+                self.pg1, send_pkts, self.tun_if, worker=worker
+            )
+
+            # Each worker should use its per-worker SA SPI
+            expected_spi = pw_spi_base + worker
+            for rx in recv_pkts:
+                self.assertTrue(rx.haslayer(ESP))
+                self.assertEqual(
+                    rx[ESP].spi,
+                    expected_spi,
+                    "worker %d: expected SPI %d, got %d"
+                    % (worker, expected_spi, rx[ESP].spi),
+                )
+
+            # Verify we can decrypt with the correct per-worker SA
+            for rx in recv_pkts:
+                decrypt_pkt = pw_scapy_sa[worker].decrypt(rx[IP])
+                if not decrypt_pkt.haslayer(IP):
+                    decrypt_pkt = IP(decrypt_pkt[Raw].load)
+                self.assert_equal(decrypt_pkt.src, self.pg1.remote_ip4)
+                self.assert_equal(decrypt_pkt.dst, p.remote_tun_if_host)
+
+        # Verify per-worker SA stats: each worker should have its count
+        for i, sa in enumerate(pw_sa):
+            pkts = sa.get_stats(worker=i)["packets"]
+            self.assertEqual(
+                pkts,
+                N_PKTS,
+                "per-worker SA %d: expected %d pkts, got %d" % (i, N_PKTS, pkts),
+            )
+
+        # cleanup
+        self.unconfig_protect(p)
+        for sa in pw_sa:
+            sa.remove_vpp_config()
+        self.unconfig_sa(p)
+        self.unconfig_network(p)
+
+    def test_tun_44_per_worker_sa_fallback(self):
+        """ESP 4o4 per-worker SA fallback to default SA"""
+        p = self.ipv4_params
+
+        self.config_network(p)
+        config_tun_params(p, self.encryption_type, p.tun_if)
+
+        # Create the default outbound SA
+        p.tun_sa_out = VppIpsecSA(
+            self,
+            p.vpp_tun_sa_id,
+            p.vpp_tun_spi,
+            p.auth_algo_vpp_id,
+            p.auth_key,
+            p.crypt_algo_vpp_id,
+            p.crypt_key,
+            self.vpp_esp_protocol,
+            flags=p.flags,
+        )
+        p.tun_sa_out.add_vpp_config()
+
+        # Create only 1 per-worker SA (for worker 0), so worker 1 falls
+        # back to the default SA
+        pw_spi = p.vpp_tun_spi + 100
+        pw_sa0 = VppIpsecSA(
+            self,
+            p.vpp_tun_sa_id + 10,
+            pw_spi,
+            p.auth_algo_vpp_id,
+            p.auth_key,
+            p.crypt_algo_vpp_id,
+            p.crypt_key,
+            self.vpp_esp_protocol,
+            flags=p.flags,
+        )
+        pw_sa0.add_vpp_config()
+
+        # Create inbound SA
+        p.tun_sa_in = VppIpsecSA(
+            self,
+            p.scapy_tun_sa_id,
+            p.scapy_tun_spi,
+            p.auth_algo_vpp_id,
+            p.auth_key,
+            p.crypt_algo_vpp_id,
+            p.crypt_key,
+            self.vpp_esp_protocol,
+            flags=p.flags,
+        )
+        p.tun_sa_in.add_vpp_config()
+
+        # Configure tunnel protection with only 1 per-worker SA
+        p.tun_protect = VppIpsecTunProtectV2(
+            self,
+            p.tun_if,
+            p.tun_sa_out,
+            [p.tun_sa_in],
+            sas_out_per_worker=[pw_sa0],
+        )
+        p.tun_protect.add_vpp_config()
+
+        self.vapi.cli("clear errors")
+        self.vapi.cli("clear ipsec sa")
+
+        N_PKTS = 15
+
+        # Worker 0 should use per-worker SA (pw_spi)
+        send_pkts = self.gen_pkts(
+            self.pg1,
+            src=self.pg1.remote_ip4,
+            dst=p.remote_tun_if_host,
+            count=N_PKTS,
+        )
+        recv_pkts = self.send_and_expect(
+            self.pg1, send_pkts, self.tun_if, worker=0
+        )
+        for rx in recv_pkts:
+            self.assertTrue(rx.haslayer(ESP))
+            self.assertEqual(rx[ESP].spi, pw_spi)
+
+        # Worker 1 should fall back to default SA (p.vpp_tun_spi)
+        send_pkts = self.gen_pkts(
+            self.pg1,
+            src=self.pg1.remote_ip4,
+            dst=p.remote_tun_if_host,
+            count=N_PKTS,
+        )
+        recv_pkts = self.send_and_expect(
+            self.pg1, send_pkts, self.tun_if, worker=1
+        )
+        for rx in recv_pkts:
+            self.assertTrue(rx.haslayer(ESP))
+            self.assertEqual(rx[ESP].spi, p.vpp_tun_spi)
+
+        # cleanup
+        self.unconfig_protect(p)
+        pw_sa0.remove_vpp_config()
+        self.unconfig_sa(p)
+        self.unconfig_network(p)
+
+    def test_tun_44_per_worker_sa_v2_dump(self):
+        """ESP 4o4 per-worker SA v2 API dump verification"""
+        p = self.ipv4_params
+
+        self.config_network(p)
+        config_tun_params(p, self.encryption_type, p.tun_if)
+
+        # Create SAs
+        p.tun_sa_out = VppIpsecSA(
+            self,
+            p.vpp_tun_sa_id,
+            p.vpp_tun_spi,
+            p.auth_algo_vpp_id,
+            p.auth_key,
+            p.crypt_algo_vpp_id,
+            p.crypt_key,
+            self.vpp_esp_protocol,
+            flags=p.flags,
+        )
+        p.tun_sa_out.add_vpp_config()
+
+        pw_sa = []
+        for i in range(2):
+            sa = VppIpsecSA(
+                self,
+                p.vpp_tun_sa_id + 10 + i,
+                p.vpp_tun_spi + 100 + i,
+                p.auth_algo_vpp_id,
+                p.auth_key,
+                p.crypt_algo_vpp_id,
+                p.crypt_key,
+                self.vpp_esp_protocol,
+                flags=p.flags,
+            )
+            sa.add_vpp_config()
+            pw_sa.append(sa)
+
+        p.tun_sa_in = VppIpsecSA(
+            self,
+            p.scapy_tun_sa_id,
+            p.scapy_tun_spi,
+            p.auth_algo_vpp_id,
+            p.auth_key,
+            p.crypt_algo_vpp_id,
+            p.crypt_key,
+            self.vpp_esp_protocol,
+            flags=p.flags,
+        )
+        p.tun_sa_in.add_vpp_config()
+
+        # Configure with per-worker SAs
+        p.tun_protect = VppIpsecTunProtectV2(
+            self,
+            p.tun_if,
+            p.tun_sa_out,
+            [p.tun_sa_in],
+            sas_out_per_worker=pw_sa,
+        )
+        p.tun_protect.add_vpp_config()
+
+        # Verify v2 dump returns correct data
+        d = self.vapi.ipsec_tunnel_protect_v2_dump(
+            sw_if_index=p.tun_if.sw_if_index
+        )
+        self.assertEqual(len(d), 1)
+        tun = d[0].tun
+
+        # Check default outbound SA
+        self.assertEqual(tun.sa_out, p.vpp_tun_sa_id)
+
+        # Check inbound SAs
+        self.assertEqual(tun.n_sa_in, 1)
+        self.assertEqual(tun.sa_in[0], p.scapy_tun_sa_id)
+
+        # Check per-worker outbound SAs
+        self.assertEqual(tun.n_sa_out, 2)
+        self.assertEqual(tun.sa_out_per_worker[0], p.vpp_tun_sa_id + 10)
+        self.assertEqual(tun.sa_out_per_worker[1], p.vpp_tun_sa_id + 11)
+
+        # Also verify query_vpp_config works
+        self.assertTrue(p.tun_protect.query_vpp_config())
+
+        # cleanup
+        self.unconfig_protect(p)
+        for sa in pw_sa:
+            sa.remove_vpp_config()
+        self.unconfig_sa(p)
+        self.unconfig_network(p)
+
+    def test_tun_44_per_worker_sa_decrypt(self):
+        """ESP 4o4 per-worker SA does not affect inbound decryption"""
+        p = self.ipv4_params
+
+        self.config_network(p)
+        config_tun_params(p, self.encryption_type, p.tun_if)
+
+        # Create SAs
+        p.tun_sa_out = VppIpsecSA(
+            self,
+            p.vpp_tun_sa_id,
+            p.vpp_tun_spi,
+            p.auth_algo_vpp_id,
+            p.auth_key,
+            p.crypt_algo_vpp_id,
+            p.crypt_key,
+            self.vpp_esp_protocol,
+            flags=p.flags,
+        )
+        p.tun_sa_out.add_vpp_config()
+
+        pw_sa = []
+        for i in range(2):
+            sa = VppIpsecSA(
+                self,
+                p.vpp_tun_sa_id + 10 + i,
+                p.vpp_tun_spi + 100 + i,
+                p.auth_algo_vpp_id,
+                p.auth_key,
+                p.crypt_algo_vpp_id,
+                p.crypt_key,
+                self.vpp_esp_protocol,
+                flags=p.flags,
+            )
+            sa.add_vpp_config()
+            pw_sa.append(sa)
+
+        p.tun_sa_in = VppIpsecSA(
+            self,
+            p.scapy_tun_sa_id,
+            p.scapy_tun_spi,
+            p.auth_algo_vpp_id,
+            p.auth_key,
+            p.crypt_algo_vpp_id,
+            p.crypt_key,
+            self.vpp_esp_protocol,
+            flags=p.flags,
+        )
+        p.tun_sa_in.add_vpp_config()
+
+        p.tun_protect = VppIpsecTunProtectV2(
+            self,
+            p.tun_if,
+            p.tun_sa_out,
+            [p.tun_sa_in],
+            sas_out_per_worker=pw_sa,
+        )
+        p.tun_protect.add_vpp_config()
+
+        self.vapi.cli("clear errors")
+        self.vapi.cli("clear ipsec sa")
+
+        N_PKTS = 15
+
+        # Send encrypted packets in (decryption path) on each worker
+        # Per-worker SA config should not affect inbound processing
+        for worker in [0, 1]:
+            send_pkts = self.gen_encrypt_pkts(
+                p,
+                p.scapy_tun_sa,
+                self.tun_if,
+                src=p.remote_tun_if_host,
+                dst=self.pg1.remote_ip4,
+                count=N_PKTS,
+            )
+            recv_pkts = self.send_and_expect(
+                self.tun_if, send_pkts, self.pg1, worker=worker
+            )
+            # Verify decrypted packets have correct src/dst
+            for rx in recv_pkts:
+                self.assert_equal(rx[IP].src, p.remote_tun_if_host)
+                self.assert_equal(rx[IP].dst, self.pg1.remote_ip4)
+                self.assert_packet_checksums_valid(rx)
+
+        # cleanup
+        self.unconfig_protect(p)
+        for sa in pw_sa:
+            sa.remove_vpp_config()
         self.unconfig_sa(p)
         self.unconfig_network(p)
 
