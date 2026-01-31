@@ -698,9 +698,15 @@ vhost_user_socket_read (clib_file_t * uf)
 	   * so FOR_ALL_VHOST_RXQ sees the newly created vrings */
 	  vui->num_qid = (q & 1) ? (q + 1) : (q + 2);
 
-	  /* Initialize GRO flow tables for newly created RX vrings */
+	  /* Initialize GRO flow tables for newly created RX vrings.
+	   * Barrier needed: worker threads read flow_table pointers in
+	   * the TX output path without locks. */
 	  if (vui->packet_coalesce)
-	    vhost_user_set_packet_coalesce (vui);
+	    {
+	      vlib_worker_thread_barrier_sync (vm);
+	      vhost_user_set_packet_coalesce (vui);
+	      vlib_worker_thread_barrier_release (vm);
+	    }
 	}
 
       vui->vrings[msg.state.index].qsz_mask = msg.state.num - 1;
@@ -827,9 +833,15 @@ vhost_user_socket_read (clib_file_t * uf)
 	   * so FOR_ALL_VHOST_RXQ sees the newly created vrings */
 	  vui->num_qid = (q & 1) ? (q + 1) : (q + 2);
 
-	  /* Initialize GRO flow tables for newly created RX vrings */
+	  /* Initialize GRO flow tables for newly created RX vrings.
+	   * Barrier needed: worker threads read flow_table pointers in
+	   * the TX output path without locks. */
 	  if (vui->packet_coalesce)
-	    vhost_user_set_packet_coalesce (vui);
+	    {
+	      vlib_worker_thread_barrier_sync (vm);
+	      vhost_user_set_packet_coalesce (vui);
+	      vlib_worker_thread_barrier_release (vm);
+	    }
 	}
 
       if (!(msg.u64 & VHOST_USER_VRING_NOFD_MASK))
