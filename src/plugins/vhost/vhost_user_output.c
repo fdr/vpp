@@ -43,6 +43,7 @@
 #include <vhost/vhost_user_inline.h>
 
 #include <vnet/gso/hdr_offset_parser.h>
+#include <vnet/gso/gro_func.h>
 /*
  * On the transmit side, we keep processing the buffers from vlib in the while
  * loop and prepare the copy order to be executed later. However, the static
@@ -730,6 +731,14 @@ VNET_DEVICE_CLASS_TX_FN (vhost_user_device_class) (vlib_main_t * vm,
     }
   if (tf->shared_queue)
     clib_spinlock_lock (&rxvq->vring_lock);
+
+  u32 gro_to[GRO_TO_VECTOR_SIZE (VLIB_FRAME_SIZE)];
+  if (vui->packet_coalesce)
+    {
+      n_left = vnet_gro_inline (vm, rxvq->flow_table, buffers, n_left,
+				gro_to);
+      buffers = gro_to;
+    }
 
   if (vhost_user_is_packed_ring_supported (vui))
     return (vhost_user_device_class_packed (vm, node, frame, vui, rxvq));
