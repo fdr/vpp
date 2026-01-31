@@ -17,6 +17,7 @@
 
 #include <vhost/virtio_std.h>
 #include <vhost/vhost_std.h>
+#include <vnet/gso/gro.h>
 
 /* vhost-user data structures */
 
@@ -111,6 +112,7 @@ typedef struct
   u8 enable_gso;
   u8 enable_packed;
   u8 enable_event_idx;
+  u8 enable_packet_coalesce;
   u8 use_custom_mac;
 
   /* return */
@@ -232,6 +234,7 @@ typedef struct
   u8 first_kick;
   u32 queue_index;
   clib_thread_index_t thread_index;
+  gro_flow_table_t *flow_table;
 } vhost_user_vring_t;
 
 #define VHOST_USER_EVENT_START_TIMER 1
@@ -285,6 +288,9 @@ typedef struct
   u8 enable_packed;
 
   u8 enable_event_idx;
+
+  /* GRO (packet coalesce) enabled */
+  u8 packet_coalesce;
 } vhost_user_intf_t;
 
 #define FOR_ALL_VHOST_TXQ(qid, vui) for (qid = 1; qid < vui->num_qid; qid += 2)
@@ -371,6 +377,7 @@ int vhost_user_dump_ifs (vnet_main_t * vnm, vlib_main_t * vm,
 			 vhost_user_intf_details_t ** out_vuids);
 void vhost_user_set_operation_mode (vhost_user_intf_t *vui,
 				    vhost_user_vring_t *txvq);
+void vhost_user_set_packet_coalesce (vhost_user_intf_t *vui);
 
 extern vlib_node_registration_t vhost_user_send_interrupt_node;
 extern vnet_device_class_t vhost_user_device_class;

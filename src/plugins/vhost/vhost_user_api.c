@@ -173,6 +173,7 @@ vl_api_create_vhost_user_if_v2_t_handler (vl_api_create_vhost_user_if_v2_t *
   args.enable_gso = mp->enable_gso;
   args.enable_packed = mp->enable_packed;
   args.enable_event_idx = mp->enable_event_idx;
+  args.enable_packet_coalesce = mp->enable_packet_coalesce;
   rv = vhost_user_create_if (vnm, vm, &args);
 
   /* Remember an interface tag for the new interface */
@@ -226,6 +227,7 @@ vl_api_modify_vhost_user_if_v2_t_handler (vl_api_modify_vhost_user_if_v2_t *
   args.enable_gso = mp->enable_gso;
   args.enable_packed = mp->enable_packed;
   args.enable_event_idx = mp->enable_event_idx;
+  args.enable_packet_coalesce = mp->enable_packet_coalesce;
   rv = vhost_user_modify_if (vnm, vm, &args);
 
   REPLY_MACRO (VL_API_MODIFY_VHOST_USER_IF_V2_REPLY);

@@ -1424,6 +1424,22 @@ VLIB_REGISTER_NODE (vhost_user_process_node,static) = {
     .name = "vhost-user-process",
 };
 
+void
+vhost_user_set_packet_coalesce (vhost_user_intf_t *vui)
+{
+  vnet_main_t *vnm = vnet_get_main ();
+  vnet_hw_interface_t *hw = vnet_get_hw_interface (vnm, vui->hw_if_index);
+  u16 qid;
+
+  vui->packet_coalesce = 1;
+  FOR_ALL_VHOST_RXQ (qid, vui)
+  {
+    vhost_user_vring_t *rxvq = &vui->vrings[qid];
+    gro_flow_table_init (&rxvq->flow_table, 1 /* is_l2 */,
+			 hw->tx_node_index);
+  }
+}
+
 /**
  * Disables and reset interface structure.
  * It can then be either init again, or removed from used interfaces.
@@ -1440,7 +1456,11 @@ vhost_user_term_if (vhost_user_intf_t * vui)
   vhost_user_update_iface_state (vui);
 
   for (q = 0; q < vec_len (vui->vrings); q++)
-    clib_spinlock_free (&vui->vrings[q].vring_lock);
+    {
+      gro_flow_table_free (vui->vrings[q].flow_table);
+      vui->vrings[q].flow_table = 0;
+      clib_spinlock_free (&vui->vrings[q].vring_lock);
+    }
 
   if (vui->unix_server_index != ~0)
     {
@@ -1675,6 +1695,9 @@ vhost_user_vui_init (vnet_main_t * vnm, vhost_user_intf_t * vui,
   for (q = 0; q < vec_len (vui->vrings); q++)
     vhost_user_vring_init (vui, q);
 
+  if (args->enable_packet_coalesce)
+    vhost_user_set_packet_coalesce (vui);
+
   vnet_hw_if_set_caps (vnm, vui->hw_if_index,
 		       VNET_HW_IF_CAP_INT_MODE |
 			 VNET_HW_IF_CAP_TX_FIXED_OFFSET);
@@ -1821,6 +1844,8 @@ vhost_user_connect_command_fn (vlib_main_t * vm,
 	args.is_server = 1;
       else if (unformat (line_input, "gso"))
 	args.enable_gso = 1;
+      else if (unformat (line_input, "packet-coalesce"))
+	args.enable_packet_coalesce = 1;
       else if (unformat (line_input, "packed"))
 	args.enable_packed = 1;
       else if (unformat (line_input, "event-idx"))
@@ -2239,6 +2264,8 @@ show_vhost_user_command_fn (vlib_main_t * vm,
 	vlib_cli_output (vm, "  Packed ring enable");
       if (vui->enable_event_idx)
 	vlib_cli_output (vm, "  Event index enable");
+      if (vui->packet_coalesce)
+	vlib_cli_output (vm, "  Packet coalesce enable");
 
       vlib_cli_output (vm, "virtio_net_hdr_sz %d\n"
 		       " features mask (0x%llx): \n"
@@ -2421,7 +2448,7 @@ VLIB_CLI_COMMAND (vhost_user_connect_command, static) = {
     .path = "create vhost-user",
     .short_help = "create vhost-user socket <socket-filename> [server] "
     "[feature-mask <hex>] [hwaddr <mac-addr>] [renumber <dev_instance>] [gso] "
-    "[packed] [event-idx]",
+    "[packed] [event-idx] [packet-coalesce]",
     .function = vhost_user_connect_command_fn,
     .is_mp_safe = 1,
 };
