@@ -826,7 +826,8 @@ ipsec_tun_protect_cmd (vlib_main_t * vm,
 		       unformat_input_t * input, vlib_cli_command_t * cmd)
 {
   unformat_input_t _line_input, *line_input = &_line_input;
-  u32 sw_if_index, is_del, sa_in, sa_out, *sa_ins = NULL;
+  u32 sw_if_index, is_del, sa_in, sa_out, sa_out_pw;
+  u32 *sa_ins = NULL, *sa_outs_pw = NULL;
   ip_address_t peer = { };
   vnet_main_t *vnm;
 
@@ -845,6 +846,8 @@ ipsec_tun_protect_cmd (vlib_main_t * vm,
 	is_del = 0;
       else if (unformat (line_input, "sa-in %d", &sa_in))
 	vec_add1 (sa_ins, sa_in);
+      else if (unformat (line_input, "sa-out-per-worker %d", &sa_out_pw))
+	vec_add1 (sa_outs_pw, sa_out_pw);
       else if (unformat (line_input, "sa-out %d", &sa_out))
 	;
       else if (unformat (line_input, "%U",
@@ -853,12 +856,22 @@ ipsec_tun_protect_cmd (vlib_main_t * vm,
       else if (unformat (line_input, "%U", unformat_ip_address, &peer))
 	;
       else
-	return (clib_error_return (0, "unknown input '%U'",
-				   format_unformat_error, line_input));
+	{
+	  vec_free (sa_ins);
+	  vec_free (sa_outs_pw);
+	  return (clib_error_return (0, "unknown input '%U'",
+				     format_unformat_error, line_input));
+	}
     }
 
   if (!is_del)
-    ipsec_tun_protect_update (sw_if_index, &peer, sa_out, sa_ins);
+    {
+      if (vec_len (sa_outs_pw) > 0)
+	ipsec_tun_protect_update_per_worker (sw_if_index, &peer, sa_out,
+					     sa_ins, sa_outs_pw);
+      else
+	ipsec_tun_protect_update (sw_if_index, &peer, sa_out, sa_ins);
+    }
   else
     ipsec_tun_protect_del (sw_if_index, &peer);
 
@@ -873,7 +886,7 @@ VLIB_CLI_COMMAND (ipsec_tun_protect_cmd_node, static) =
 {
   .path = "ipsec tunnel protect",
   .function = ipsec_tun_protect_cmd,
-  .short_help = "ipsec tunnel protect <interface> input-sa <SA> output-sa <SA> [add|del]",
+  .short_help = "ipsec tunnel protect <interface> sa-out <SA> [sa-out-per-worker <SA> ...] sa-in <SA> [sa-in <SA> ...] [add|del]",
     // this is not MP safe
 };
 
