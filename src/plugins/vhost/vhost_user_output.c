@@ -707,6 +707,7 @@ VNET_DEVICE_CLASS_TX_FN (vhost_user_device_class) (vlib_main_t * vm,
   u16 tx_headers_len;
   u32 or_flags;
   vnet_hw_if_tx_frame_t *tf = vlib_frame_scalar_args (frame);
+  u8 gro_active = 0;
 
   if (PREDICT_FALSE (!vui->admin_up))
     {
@@ -733,11 +734,13 @@ VNET_DEVICE_CLASS_TX_FN (vhost_user_device_class) (vlib_main_t * vm,
     clib_spinlock_lock (&rxvq->vring_lock);
 
   u32 gro_to[GRO_TO_VECTOR_SIZE (VLIB_FRAME_SIZE)];
-  if (vui->packet_coalesce)
+  u32 gro_n_vectors = 0;
+  if (vui->packet_coalesce && rxvq->flow_table)
     {
-      n_left = vnet_gro_inline (vm, rxvq->flow_table, buffers, n_left,
-				gro_to);
+      gro_n_vectors = n_left =
+	vnet_gro_inline (vm, rxvq->flow_table, buffers, n_left, gro_to);
       buffers = gro_to;
+      gro_active = 1;
     }
 
   if (vhost_user_is_packed_ring_supported (vui))
@@ -1014,7 +1017,8 @@ done:
   if ((rxvq->callfd_idx != ~0) &&
       !(rxvq->avail->flags & VRING_AVAIL_F_NO_INTERRUPT))
     {
-      rxvq->n_since_last_int += frame->n_vectors - n_left;
+      rxvq->n_since_last_int +=
+	(gro_active ? gro_n_vectors : frame->n_vectors) - n_left;
 
       if (rxvq->n_since_last_int > vum->coalesce_frames)
 	vhost_user_send_call (vm, vui, rxvq);
@@ -1032,7 +1036,10 @@ done3:
 	 thread_index, vui->sw_if_index, n_left);
     }
 
-  vlib_buffer_free (vm, vlib_frame_vector_args (frame), frame->n_vectors);
+  if (PREDICT_FALSE (gro_active))
+    vlib_buffer_free (vm, gro_to, gro_n_vectors);
+  else
+    vlib_buffer_free (vm, vlib_frame_vector_args (frame), frame->n_vectors);
   return frame->n_vectors;
 }
 
