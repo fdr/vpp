@@ -693,13 +693,14 @@ vhost_user_socket_read (clib_file_t * uf)
 
 	      for (i = old_max_q; i < vec_len (vui->vrings); i++)
 		vhost_user_vring_init (vui, i);
-
-	      /* Initialize GRO flow tables for newly created RX vrings */
-	      if (vui->packet_coalesce)
-		vhost_user_set_packet_coalesce (vui);
 	    }
-	  /* Grow num_qid by pair (RX + TX) */
+	  /* Grow num_qid by pair (RX + TX) — must happen before GRO init
+	   * so FOR_ALL_VHOST_RXQ sees the newly created vrings */
 	  vui->num_qid = (q & 1) ? (q + 1) : (q + 2);
+
+	  /* Initialize GRO flow tables for newly created RX vrings */
+	  if (vui->packet_coalesce)
+	    vhost_user_set_packet_coalesce (vui);
 	}
 
       vui->vrings[msg.state.index].qsz_mask = msg.state.num - 1;
@@ -822,12 +823,13 @@ vhost_user_socket_read (clib_file_t * uf)
 	  for (i = old_max_q; i < vec_len (vui->vrings); i++)
 	    vhost_user_vring_init (vui, i);
 
+	  /* grow vrings by pair (RX + TX) — must happen before GRO init
+	   * so FOR_ALL_VHOST_RXQ sees the newly created vrings */
+	  vui->num_qid = (q & 1) ? (q + 1) : (q + 2);
+
 	  /* Initialize GRO flow tables for newly created RX vrings */
 	  if (vui->packet_coalesce)
 	    vhost_user_set_packet_coalesce (vui);
-
-	  /* grow vrings by pair (RX + TX) */
-	  vui->num_qid = (q & 1) ? (q + 1) : (q + 2);
 	}
 
       if (!(msg.u64 & VHOST_USER_VRING_NOFD_MASK))
